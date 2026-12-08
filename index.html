@@ -68,7 +68,25 @@
     font-size:11px;letter-spacing:.2em;color:rgba(140,160,200,.42);
     pointer-events:none;white-space:nowrap;
   }
-  @media (max-width:520px){ .hint{display:none} .bottom{align-items:center} }
+
+  .toast{
+    position:fixed;left:50%;bottom:clamp(96px,14vh,140px);
+    transform:translate(-50%,12px);
+    padding:11px 22px;border-radius:999px;
+    border:1px solid rgba(255,214,140,.32);
+    background:rgba(6,9,18,.9);
+    color:#ffeccd;font-size:13.5px;letter-spacing:.1em;white-space:nowrap;
+    backdrop-filter:blur(8px);
+    opacity:0;pointer-events:none;transition:opacity .35s ease,transform .35s ease;
+    box-shadow:0 10px 40px rgba(0,0,0,.55),0 0 24px rgba(255,200,110,.1);
+  }
+  .toast.show{opacity:1;transform:translate(-50%,0)}
+
+  @media (max-width:520px){
+    .hint{display:block;font-size:9.5px;letter-spacing:.1em;bottom:74px}
+    .bottom{align-items:center}
+    .toast{font-size:12px;padding:9px 16px;bottom:118px}
+  }
 </style>
 </head>
 <body>
@@ -86,7 +104,8 @@
     </button>
   </div>
 </div>
-<div class="hint">拖动旋转 · 滚轮缩放</div>
+<div class="hint">拖动旋转 · 双指缩放 · 双击许愿 · 长按彩蛋</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
 (function () {
@@ -356,7 +375,9 @@
 
     // 顶部星星
     px(0, TREE.TOP - 16, 0, P);
-    var starScale = S.fit * S.zoom * P.k;
+    S.starX = P.x;
+    S.starY = P.y;
+    var starScale = S.fit * S.zoom * P.k * starPulse;
     var glowR = 62 * starScale * (0.94 + 0.06 * Math.sin(S.time * 1.6));
     var gold = sprite('rgba(255,214,120,1)');
     ctx.globalAlpha = 0.55;
@@ -388,7 +409,7 @@
     var w = S.W, h = S.H;
     for (var i = 0; i < flakes.length; i++) {
       var f = flakes[i];
-      f.y += f.vy * dt;
+      f.y += f.vy * snowBoost * dt;
       f.x += (f.vx + Math.sin(S.time * 0.7 + f.ph) * 12) * dt;
       if (f.y > h + 6) { f.y = -6; f.x = Math.random() * w; }
       if (f.x < -8) f.x = w + 8;
@@ -417,51 +438,227 @@
     }
     S.tilt += (S.tiltTarget - S.tilt) * 0.08;
 
+    // 特效衰减
+    if (flash > 0) flash = Math.max(0, flash - dt * 1.5);
+    if (snowBoost > 1) snowBoost = Math.max(1, snowBoost - dt * 6);
+    if (starPulse > 1) starPulse = Math.max(1, starPulse - dt * 2.2);
+
     drawBackground();
     drawTree();
     drawSnow(dt);
+    drawBurst(dt);
+
+    if (flash > 0) {
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.fillStyle = 'rgba(255,232,180,' + (flash * 0.14).toFixed(3) + ')';
+      ctx.fillRect(0, 0, S.W, S.H);
+      ctx.globalCompositeOperation = 'source-over';
+    }
+
     requestAnimationFrame(frame);
   }
 
-  /* ---------------- 交互 ---------------- */
-  function onDown(e) {
-    S.dragging = true;
-    S.lastX = e.clientX;
-    S.lastY = e.clientY;
-    S.vel = 0;
-    cvs.classList.add('dragging');
-    if (cvs.setPointerCapture) cvs.setPointerCapture(e.pointerId);
+  /* ---------------- 手势 ---------------- */
+  var pointers = new Map();
+  var pinchDist0 = 0, pinchZoom0 = 1, pinching = false;
+  var pressTimer = null, pressStartT = 0, pressMoved = 0, pressFired = false;
+  var lastTapAt = 0, lastTapX = 0, lastTapY = 0;
+
+  function ptList() {
+    var arr = [];
+    pointers.forEach(function (v) { arr.push(v); });
+    return arr;
   }
+
+  function onDown(e) {
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    cvs.classList.add('dragging');
+    if (cvs.setPointerCapture) {
+      try { cvs.setPointerCapture(e.pointerId); } catch (err) {}
+    }
+
+    if (pointers.size === 1) {
+      S.dragging = true;
+      S.lastX = e.clientX;
+      S.lastY = e.clientY;
+      S.vel = 0;
+      pressStartT = Date.now();
+      pressMoved = 0;
+      pressFired = false;
+      clearTimeout(pressTimer);
+      pressTimer = setTimeout(function () {
+        if (S.dragging && !pinching && pressMoved < 10) {
+          pressFired = true;
+          longPress();
+        }
+      }, 620);
+    } else if (pointers.size === 2) {
+      S.dragging = false;
+      clearTimeout(pressTimer);
+      var p = ptList();
+      pinchDist0 = Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y) || 1;
+      pinchZoom0 = S.zoom;
+      pinching = true;
+    }
+  }
+
   function onMove(e) {
+    if (!pointers.has(e.pointerId)) return;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (pinching && pointers.size >= 2) {
+      var p = ptList();
+      var d = Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y) || 1;
+      S.zoom = Math.max(0.55, Math.min(2.2, pinchZoom0 * d / pinchDist0));
+      return;
+    }
+
     if (!S.dragging) return;
     var dx = e.clientX - S.lastX;
     var dy = e.clientY - S.lastY;
+    pressMoved += Math.abs(dx) + Math.abs(dy);
+    if (pressMoved > 8) clearTimeout(pressTimer);
     S.lastX = e.clientX;
     S.lastY = e.clientY;
     S.rotY += dx * 0.0075;
     S.vel = dx * 0.0075 * 12;
     S.tiltTarget = Math.max(-0.45, Math.min(0.55, S.tiltTarget + dy * 0.0025));
   }
+
   function onUp(e) {
-    if (!S.dragging) return;
-    S.dragging = false;
-    cvs.classList.remove('dragging');
     if (cvs.releasePointerCapture && e.pointerId !== undefined) {
       try { cvs.releasePointerCapture(e.pointerId); } catch (err) {}
+    }
+    pointers.delete(e.pointerId);
+    clearTimeout(pressTimer);
+
+    if (pointers.size < 2) pinching = false;
+
+    if (pointers.size === 1) {
+      // 双指松开一指，继续用剩下的手指拖动
+      var p = ptList()[0];
+      S.lastX = p.x;
+      S.lastY = p.y;
+      S.dragging = true;
+      S.vel = 0;
+      return;
+    }
+
+    S.dragging = false;
+    cvs.classList.remove('dragging');
+
+    // 点击 / 双击判定
+    var quick = Date.now() - pressStartT < 320 && pressMoved < 12;
+    if (!quick || pressFired) return;
+
+    var now = Date.now();
+    if (now - lastTapAt < 340 && Math.hypot(e.clientX - lastTapX, e.clientY - lastTapY) < 48) {
+      lastTapAt = 0;
+      wish();
+    } else {
+      lastTapAt = now;
+      lastTapX = e.clientX;
+      lastTapY = e.clientY;
     }
   }
 
   cvs.addEventListener('pointerdown', onDown);
   cvs.addEventListener('pointermove', onMove);
   window.addEventListener('pointerup', onUp);
-  window.addEventListener('pointercancel', onUp);
+  window.addEventListener('pointercancel', function (e) { onUp(e); });
+  cvs.addEventListener('contextmenu', function (e) { e.preventDefault(); });
   cvs.addEventListener('wheel', function (e) {
     e.preventDefault();
-    S.zoom = Math.max(0.6, Math.min(1.8, S.zoom * (e.deltaY > 0 ? 0.94 : 1.06)));
+    S.zoom = Math.max(0.55, Math.min(2.2, S.zoom * (e.deltaY > 0 ? 0.94 : 1.06)));
   }, { passive: false });
 
   window.addEventListener('resize', resize);
   window.addEventListener('orientationchange', function () { setTimeout(resize, 120); });
+
+  /* ---------------- 双击许愿 / 长按彩蛋 ---------------- */
+  var burst = [];
+  var flash = 0, snowBoost = 1, starPulse = 1;
+  var SPARK_COLORS = ['#ffe9a8', '#ffd166', '#8ef0ff', '#ff9ec4', '#ffffff'];
+  var WISHES = [
+    '愿望已收下 · Merry Christmas',
+    '许愿成功，圣诞老人正在路上',
+    '今年也会有好事情发生',
+    '愿你被这个冬天温柔以待'
+  ];
+
+  function spawnBurst(n, spread) {
+    var ox = S.starX || S.cx;
+    var oy = S.starY || (S.cy - 200);
+    for (var i = 0; i < n; i++) {
+      var a = Math.random() * TAU;
+      var sp = (60 + Math.random() * 230) * (spread || 1);
+      var life = 0.9 + Math.random() * 1.1;
+      burst.push({
+        x: ox + (Math.random() - 0.5) * 14,
+        y: oy + (Math.random() - 0.5) * 14,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp * 0.8 - 40,
+        r: 2 + Math.random() * 5,
+        life: life,
+        max: life,
+        color: SPARK_COLORS[(Math.random() * SPARK_COLORS.length) | 0]
+      });
+    }
+  }
+
+  var toastEl = document.getElementById('toast');
+  var toastTimer = null;
+  function showToast(msg) {
+    toastEl.textContent = msg;
+    toastEl.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, 2400);
+  }
+
+  function buzz(pattern) {
+    if (navigator.vibrate) {
+      try { navigator.vibrate(pattern); } catch (err) {}
+    }
+  }
+
+  function wish() {
+    spawnBurst(72, 1);
+    starPulse = 2.6;
+    flash = 0.6;
+    snowBoost = 4;
+    S.vel += 1.8;
+    showToast(WISHES[(Math.random() * WISHES.length) | 0]);
+    buzz(18);
+  }
+
+  function longPress() {
+    spawnBurst(26, 0.55);
+    starPulse = 1.7;
+    flash = 0.2;
+    showToast('christmas-tree v17.6 · 圣诞快乐');
+    buzz([12, 40, 12]);
+  }
+
+  function drawBurst(dt) {
+    if (!burst.length) return;
+    ctx.globalCompositeOperation = 'lighter';
+    for (var i = burst.length - 1; i >= 0; i--) {
+      var b = burst[i];
+      b.life -= dt;
+      if (b.life <= 0) { burst.splice(i, 1); continue; }
+      b.vy += 40 * dt;
+      b.vx *= 0.995;
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+      var a = b.life / b.max;
+      ctx.globalAlpha = a * a * 0.95;
+      var size = b.r * (0.5 + a);
+      var sp = sprite(b.color);
+      ctx.drawImage(sp, b.x - size, b.y - size, size * 2, size * 2);
+    }
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+  }
 
   /* ---------------- 音乐（Jingle Bells，WebAudio 合成，无外部文件） ---------------- */
   var NOTES = {
