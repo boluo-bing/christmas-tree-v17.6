@@ -21,6 +21,10 @@
   #scene{position:fixed;inset:0;width:100%;height:100%;display:block;cursor:grab;touch-action:none}
   #scene.dragging{cursor:grabbing}
 
+  #cam{position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none}
+
+  .actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+
   .layer{position:fixed;inset:0;display:flex;flex-direction:column;justify-content:space-between;
     padding:clamp(18px,4vw,48px);pointer-events:none}
 
@@ -50,11 +54,11 @@
   .music{
     pointer-events:auto;
     display:inline-flex;align-items:center;gap:8px;
-    padding:9px 16px;border-radius:999px;
+    padding:8px 13px;border-radius:999px;
     border:1px solid rgba(255,214,140,.28);
     background:rgba(255,222,160,.06);
     color:rgba(255,236,205,.9);
-    font-size:12.5px;letter-spacing:.14em;
+    font-size:11.5px;letter-spacing:.1em;
     backdrop-filter:blur(6px);
     cursor:pointer;transition:.25s ease;
   }
@@ -91,6 +95,7 @@
 </head>
 <body>
 <canvas id="scene" aria-label="粒子圣诞树"></canvas>
+<video id="cam" playsinline muted autoplay aria-hidden="true"></video>
 
 <div class="layer">
   <div>
@@ -99,9 +104,17 @@
   </div>
   <div class="bottom">
     <span class="tag">christmas-tree v17.6</span>
-    <button class="music" id="musicBtn" type="button" aria-pressed="false">
-      <span class="dot"></span><span id="musicText">播放音乐</span>
-    </button>
+    <div class="actions">
+      <button class="music" id="camBtn" type="button">
+        <span class="dot"></span><span id="camText">开启实景</span>
+      </button>
+      <button class="music" id="gestureBtn" type="button">
+        <span class="dot"></span><span id="gestureText">隔空手势</span>
+      </button>
+      <button class="music" id="musicBtn" type="button" aria-pressed="false">
+        <span class="dot"></span><span id="musicText">播放音乐</span>
+      </button>
+    </div>
   </div>
 </div>
 <div class="hint">拖动旋转 · 双指缩放 · 双击许愿 · 长按彩蛋</div>
@@ -287,17 +300,41 @@
 
   /* ---------------- 绘制 ---------------- */
   function drawBackground() {
-    var g = ctx.createLinearGradient(0, 0, 0, S.H);
-    g.addColorStop(0, '#03050d');
-    g.addColorStop(0.52, '#070b19');
-    g.addColorStop(1, '#0b1024');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, S.W, S.H);
+    // 实景模式：摄像头画面铺满（cover），再压暗以便看清树和文字
+    var camDrawn = false;
+    if (camOn && video.readyState >= 2) {
+      var vw = video.videoWidth, vh = video.videoHeight;
+      if (vw && vh) {
+        var sc = Math.max(S.W / vw, S.H / vh);
+        var dw = vw * sc, dh = vh * sc;
+        ctx.drawImage(video, (S.W - dw) / 2, (S.H - dh) / 2, dw, dh);
+        camDrawn = true;
+      }
+    }
+
+    if (camDrawn) {
+      var vg = ctx.createRadialGradient(
+        S.cx, S.H * 0.48, Math.min(S.W, S.H) * 0.18,
+        S.cx, S.H * 0.48, Math.max(S.W, S.H) * 0.8
+      );
+      vg.addColorStop(0, 'rgba(3,5,12,0.26)');
+      vg.addColorStop(1, 'rgba(3,5,12,0.88)');
+      ctx.fillStyle = vg;
+      ctx.fillRect(0, 0, S.W, S.H);
+    } else {
+      var g = ctx.createLinearGradient(0, 0, 0, S.H);
+      g.addColorStop(0, '#03050d');
+      g.addColorStop(0.52, '#070b19');
+      g.addColorStop(1, '#0b1024');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, S.W, S.H);
+    }
 
     ctx.globalCompositeOperation = 'lighter';
+    var starDim = camDrawn ? 0.32 : 1;
     for (var i = 0; i < bgStars.length; i++) {
       var s = bgStars[i];
-      ctx.globalAlpha = 0.18 + 0.5 * (0.5 + 0.5 * Math.sin(S.time * s.sp + s.ph));
+      ctx.globalAlpha = (0.18 + 0.5 * (0.5 + 0.5 * Math.sin(S.time * s.sp + s.ph))) * starDim;
       ctx.fillStyle = '#dbe6ff';
       ctx.beginPath();
       ctx.arc(s.x * S.W, s.y * S.H, s.r, 0, TAU);
@@ -310,7 +347,7 @@
     var gy = S.cy + TREE.BASE * S.fit * S.zoom;
     var rx = 330 * S.fit * S.zoom;
     var rg = ctx.createRadialGradient(S.cx, gy, 0, S.cx, gy, rx);
-    rg.addColorStop(0, 'rgba(96,180,255,0.16)');
+    rg.addColorStop(0, camDrawn ? 'rgba(120,200,255,0.22)' : 'rgba(96,180,255,0.16)');
     rg.addColorStop(0.5, 'rgba(80,140,255,0.05)');
     rg.addColorStop(1, 'rgba(80,140,255,0)');
     ctx.fillStyle = rg;
@@ -430,6 +467,9 @@
     var dt = lastT ? Math.min((now - lastT) / 1000, 0.05) : 0.016;
     lastT = now;
     S.time += dt;
+
+    // 隔空手势采样（未开启时立即返回）
+    gestureSample(now);
 
     if (!S.dragging) {
       S.rotY += (S.spin + S.vel) * dt;
@@ -739,6 +779,213 @@
       btnText.textContent = '播放音乐';
     }
   });
+
+  /* ---------------- 摄像头实景背景 ---------------- */
+  var camBtn = document.getElementById('camBtn');
+  var camText = document.getElementById('camText');
+  var video = document.getElementById('cam');
+  var camOn = false;
+  var camStream = null;
+  var camBusy = false;
+
+  function camStop() {
+    if (camStream) {
+      camStream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} });
+      camStream = null;
+    }
+    try { video.srcObject = null; } catch (e) {}
+    camOn = false;
+    camBtn.classList.remove('on');
+    camText.textContent = '开启实景';
+    gestureOff('');
+  }
+
+  function camErrorText(err) {
+    var name = err && err.name;
+    if (name === 'NotAllowedError' || name === 'SecurityError') return '需要允许摄像头权限';
+    if (name === 'NotFoundError' || name === 'OverconstrainedError') return '没有找到可用的摄像头';
+    if (name === 'NotReadableError') return '摄像头被其他程序占用';
+    if (err && err.message === 'insecure') return '摄像头需要 https 或本地文件打开';
+    if (err && err.message === 'unsupported') return '当前浏览器不支持摄像头';
+    return '无法打开摄像头';
+  }
+
+  function camStart() {
+    if (camOn) return Promise.resolve(true);
+    if (!window.isSecureContext) return Promise.reject(new Error('insecure'));
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      return Promise.reject(new Error('unsupported'));
+    }
+    return navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: {
+        facingMode: 'environment',
+        width: { ideal: 1280 },
+        height: { ideal: 720 }
+      }
+    }).then(function (stream) {
+      camStream = stream;
+      video.srcObject = stream;
+      var p = video.play();
+      if (p && p.catch) p.catch(function () {});
+      camOn = true;
+      camBtn.classList.add('on');
+      camText.textContent = '关闭实景';
+      return true;
+    });
+  }
+
+  camBtn.addEventListener('click', function () {
+    if (camBusy) return;
+
+    if (camOn) {
+      camStop();
+      showToast('已退出实景模式');
+      return;
+    }
+
+    camBusy = true;
+    camText.textContent = '连接中…';
+
+    camStart().then(function () {
+      camBusy = false;
+      showToast('实景已开启 · 圣诞树就在你身边');
+    }).catch(function (err) {
+      camBusy = false;
+      camText.textContent = '开启实景';
+      showToast(camErrorText(err));
+    });
+  });
+
+  // 页面隐藏时释放摄像头，回来后不自动重开，避免后台占用
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden && camOn) {
+      camStop();
+      showToast('页面切到后台，已关闭摄像头');
+    }
+  });
+
+  /* ---------------- 隔空手势（摄像头帧差运动分析，无外部依赖） ---------------- */
+  var gBtn = document.getElementById('gestureBtn');
+  var gText = document.getElementById('gestureText');
+  var hintEl = document.querySelector('.hint');
+  var HINT_DEFAULT = hintEl ? hintEl.textContent : '';
+
+  var gestureOn = false;
+  var G_W = 64, G_H = 48;
+  var gCanvas = document.createElement('canvas');
+  gCanvas.width = G_W;
+  gCanvas.height = G_H;
+  var gCtx = gCanvas.getContext('2d', { willReadFrequently: true });
+  var gPrev = null, gLastAt = 0, gTrack = [], gWishAt = 0, gSwipeAt = 0;
+
+  function gestureReset() {
+    gPrev = null;
+    gTrack = [];
+    gLastAt = 0;
+  }
+
+  function gestureOff(msg) {
+    if (!gestureOn) return;
+    gestureOn = false;
+    gestureReset();
+    if (gBtn) {
+      gBtn.classList.remove('on');
+      gText.textContent = '隔空手势';
+    }
+    if (hintEl) hintEl.textContent = HINT_DEFAULT;
+    if (msg) showToast(msg);
+  }
+
+  // 每帧调用：抽帧 → 灰度 → 与上一帧做差 → 运动重心与幅度
+  function gestureSample(now) {
+    if (!gestureOn || !camOn || video.readyState < 2) return;
+    if (now - gLastAt < 66) return;          // 约 15fps，足够判定挥手
+    gLastAt = now;
+
+    var vw = video.videoWidth;
+    if (!vw) return;
+    gCtx.drawImage(video, 0, 0, G_W, G_H);
+
+    var H = G_H;
+    var img = gCtx.getImageData(0, 0, G_W, H).data;
+    var cur = new Uint8Array(G_W * H);
+    for (var i = 0, j = 0; i < cur.length; i++, j += 4) {
+      cur[i] = (img[j] * 0.299 + img[j + 1] * 0.587 + img[j + 2] * 0.114) | 0;
+    }
+
+    if (gPrev && gPrev.length === cur.length) {
+      var moved = 0, sumX = 0;
+      for (var k = 0; k < cur.length; k++) {
+        var d = cur[k] - gPrev[k];
+        if (d > 16 || d < -16) {
+          moved++;
+          sumX += k % G_W;
+        }
+      }
+      var ratio = moved / cur.length;
+
+      if (moved > 0 && ratio > 0.015) {
+        gTrack.push({ t: now, x: sumX / moved, r: ratio });
+        while (gTrack.length && now - gTrack[0].t > 700) gTrack.shift();
+        if (gTrack.length > 14) gTrack.shift();
+
+        // 手掌靠近镜头：整块画面大面积变化 → 许愿
+        if (ratio > 0.34 && now - gWishAt > 2600) {
+          gWishAt = now;
+          gTrack.length = 0;
+          wish();
+          showToast('手势许愿成功 · 收到你的愿望');
+        }
+      } else if (gTrack.length) {
+        gTrack.shift();
+      }
+
+      if (gTrack.length >= 4 && now - gSwipeAt > 520) {
+        var first = gTrack[0], last = gTrack[gTrack.length - 1];
+        var span = last.t - first.t;
+        var dx = last.x - first.x;
+        var speed = span > 0 ? Math.abs(dx) / span : 0;
+        // 需要在 200~700ms 内横向移动超过画面宽度 1/6，且速度够快（排除慢慢抬手）
+        if (span >= 200 && span <= 700 && Math.abs(dx) > G_W / 6 && speed > 0.05) {
+          var dir = dx > 0 ? 1 : -1;
+          S.rotY += dir * 0.45;
+          S.vel += dir * 1.6;
+          starPulse = Math.max(starPulse, 1.25);
+          gSwipeAt = now;
+          gTrack.length = 0;
+        }
+      }
+    }
+
+    gPrev = cur;
+  }
+
+  if (gBtn) {
+    gBtn.addEventListener('click', function () {
+      if (gestureOn) {
+        gestureOff('隔空手势已关闭');
+        return;
+      }
+      if (camBusy) return;
+      camBusy = true;
+      gText.textContent = '连接中…';
+
+      camStart().then(function () {
+        camBusy = false;
+        gestureOn = true;
+        gestureReset();
+        gBtn.classList.add('on');
+        gText.textContent = '手势已开';
+        if (hintEl) hintEl.textContent = '左右挥手旋转 · 手掌靠近许愿 · 再点一次关闭';
+        showToast('隔空手势已开启，对着镜头挥手试试');
+      }).catch(function (err) {
+        camBusy = false;
+        gText.textContent = '隔空手势';
+        showToast(camErrorText(err));
+      });
+    });
+  }
 
   /* ---------------- 启动 ---------------- */
   buildTree();
